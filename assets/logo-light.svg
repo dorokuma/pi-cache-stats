@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 72" role="img" aria-label="pi-cache-stats logo">
+  <defs>
+    <linearGradient id="lg2" x1="14" y1="14" x2="58" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#059669"/>
+      <stop offset="1" stop-color="#d97706"/>
+    </linearGradient>
+  </defs>
+  <rect width="72" height="72" rx="16" fill="#f6f8fa"/>
+  <rect x="19.5" y="19.5" width="33" height="33" rx="7" transform="rotate(45 36 36)" fill="none" stroke="url(#lg2)" stroke-width="3"/>
+  <path d="M 25.5 41 A 10.5 10.5 0 0 1 46.5 41" fill="none" stroke="url(#lg2)" stroke-width="3" stroke-linecap="round"/>
+  <line x1="36" y1="41" x2="42.2" y2="33.4" stroke="url(#lg2)" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="36" cy="41" r="2.2" fill="url(#lg2)"/>
+  <circle cx="46.5" cy="41" r="2.2" fill="url(#lg2)"/>
+</svg>

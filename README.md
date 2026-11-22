@@ -1,78 +1,50 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg">
+  <img alt="pi-cache-stats logo" src="assets/logo-dark.svg" width="64" height="64">
+</picture>
+
 # pi-cache-stats
 
-English · [中文文档](./README.zh-CN.md)
+**See your LLM prompt-cache hit rate live in the Pi Agent terminal footer — and compare request-prefix snapshots to help spot which system prompt or tool changed.**
 
-A Pi Agent extension that **observes** prompt-cache hit rate and diagnoses prefix changes. It does **not** freeze, reorder, or strip the system prompt or provider payloads.
+[![Status: Superseded by Go](https://img.shields.io/badge/status-superseded%20by%20Go-8b5cf6?style=flat-square&labelColor=18181b)](https://github.com/dorokuma/pi-extensions/tree/main/go/cache-stats)
+[![Pi Agent Extension](https://img.shields.io/badge/pi%20agent-extension-3b82f6?style=flat-square&labelColor=18181b)](https://github.com/dorokuma/pi-cache-stats)
+[![License: MIT](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square&labelColor=18181b)](./LICENSE)
 
-Pi Agent has a solid event system and extension API. Provider prompt caching still depends on a stable rendered prefix, provider routing, TTL, and workload. This extension records usage with Pi's net-input formula and can show a compact TUI footer. It does not claim to create caching where the provider already has none, and it does not silently drop new system rules, skills, or project-instruction boundaries.
+[What it looks like](#what-it-looks-like) · [Highlights](#highlights) · [Install](#install) · [Commands](#commands) · [More Details](#more-details) · [License](#license)
 
-## Development conventions
+**English** · [简体中文](./README.zh-CN.md)
 
-Detailed development and contribution guidelines are maintained across:
-- [AGENTS.md](./AGENTS.md): Agent collaboration rules, real build/test commands, and repo index pointers.
-- [.agents/notes/README.md](./.agents/notes/README.md): Decision notes triggering conditions, exemption rules, and maintenance guide.
+</div>
 
-## How it works
+> [!IMPORTANT]
+> **This repository's TypeScript extension has been superseded by the Go implementation at [`pi-extensions/go/cache-stats`](https://github.com/dorokuma/pi-extensions/tree/main/go/cache-stats) and is no longer published to npm.** It is kept for maintenance and reference only — for new installs, use the Go version. This TS version is still fully functional and keeps its unique `▸ t/s` last-turn generation-speed estimate.
 
-### 1. Safe observation (default)
+## What it looks like
 
-Each factory instance keeps its own stats, enable flag, footer handle, and unclassified-400 list. There is **no module-global golden prompt** and **no rollback of `systemPrompt`**.
+A live status bar pinned to the bottom of your Pi Agent terminal, refreshed in real time:
 
-On every turn the incoming `systemPrompt` is kept unchanged. New tools, resource discovery, prior-extension rules, and later-extension edits all remain visible to the model.
+```
+◆ 87%  ◇ 95%  ▲ 42%  ▸ 45 t/s  ■ claude-sonnet-4
+```
 
-The extension does **not** insert or overwrite `prompt_cache_key`, does **not** rewrite tools/messages/system TTL, and does **not** change `PI_CACHE_RETENTION` on import, enable, or disable.
+`◆` cumulative hit rate · `◇` last-round hit rate · `▲` context occupancy · `▸` generation speed · `■` current model
 
-`session_start` (new / resume / fork / switch / reload) resets **this instance's current-run** counters. Historical session custom entries are not replayed.
+## Highlights
 
-### 2. Unclassified 400s
-
-A 400 with only status/headers is recorded as unknown. Subsequent cache strategy is **unchanged**. The extension API does not expose the response body, so the rejected parameter is not guessed.
-
-### 3. Cache statistics
-
-Per-turn `cacheRead` / `cacheWrite` / `input` is recorded while enabled. `/cache-stats` shows totals. Pi's `usage.input` is net input tokens across all APIs, so hit rate is `cacheRead / (input + cacheRead + cacheWrite)`. Multi-turn aggregation is `sum(cacheRead) / sum(denom)`. Per-turn detail is bounded; cumulative totals are not discarded.
-
-`/cache-stats` prints **two scopes** so the numbers can never contradict the footer:
-
-- `Aggregate hit ... (current run; ...)` — this process since `session_start` (the `state.snapshot` window used for per-turn reports).
-- `Session aggregate ... (all session, footer scope / post-reset window; ...)` — the full session entries (or the post-`/cache-stats reset` window), the same algorithm the footer's `◆` cumulative rate uses. After `/cache-stats reset`, the footer only counts entries appended after the reset, and the label reflects that.
-
-Per-turn detail shows the measured hit rate for each round. When the scanned session window never showed a cache interaction, Per-turn shows `n/a` (never a fabricated `0%`). Once cache was seen in the session, a round with `denom > 0` but no cache interaction shows `0%`. A round with no `usage` or zero denominator still shows `n/a`.
-
-String length in diagnostics is **character count**, not UTF-8 bytes or tokens.
-
-### 4. Prefix-change diagnostics (default on, read-only)
-
-At this extension's `before_provider_request` hook, a **snapshot of the current payload** is compared with the previous snapshot for the same instance + session + provider + API + model + endpoint. Endpoint isolation fingerprints the full `baseUrl` string in memory with a per-instance salt (protocol, host/port, path, query, and userinfo differences are kept, never printed). That fingerprint is not evidence of real backend routing. It reports only fixed categories (`system` / `developer` / `instructions` / `tools`) plus status (`baseline` / `stable` / `changed` / `unknown` / `skipped` / `disabled`) and length or count. Empty sections are distinct from missing or oversize sections; missing or oversize is never labeled stable. Tool-array order is compared as sent (not sorted). Untrusted payload fields are read only as own data properties: accessors are not evaluated, `Proxy` objects are skipped via Node `util.types.isProxy` without running traps, and payload `Symbol.iterator` / `toJSON` are not executed. History `user` / `assistant` / `tool` bodies are not read when diagnosing `system` / `developer` (role/type/position metadata only). Host `ctx` / `model` / `sessionManager.getSessionId` are called by contract; a host throw skips that observation, does not change the request, and does not leak the exception text. Variable strings that enter walking, fingerprinting, concatenation, or scope formation (including field names) are charged against explicit length and total-character budgets before expensive work; oversize or unsafe observations are never labeled stable. These are JSON-like observation limits, not a sandbox against arbitrary JavaScript.
-
-Required identity must be present as non-empty strings within the length caps (ctx, model provider/api/id, session id, baseUrl). If any of those cannot be trusted, the observation is `skipped`, **no** scope summary is stored, and the comparison chain (max 8) is cleared so the next valid context starts at `baseline`. Missing/empty/non-string values are not coerced into a shared blank key or `endpoint:none`. Oversize or unsupported **payload** inside an already-known scope still breaks that scope only.
-
-Section fingerprints keep request shape, string vs block-array representation, target-message count/order/original index/role, and content-block type/boundary/order. Each chunk mixes a fixed-width 32-bit UTF-16 length (low 16 bits, then high 16 bits, including a zero high half) before the code units; the separator stays `mix(31)`. That digest is internal and non-authenticating: fixing length aliasing is not a proof that a bounded hash has no other collisions, and values are not persisted or used as a cache key. The recognized shape (`openai-chat` / `openai-responses` / `anthropic`) is stored as a bounded primitive on the comparison snapshot: two comparable snapshots in the same scope with different shapes are `changed`. Shape is not folded into `scopeKey` and is not inferred by rewriting `ctx.model.api`. Joined text is not the comparison key. Appending history after the last target message, or changing non-target bodies, does not by itself mark instructions `changed`. Mixed exclusive own fields (`messages` together with `input` or `instructions`, including `input` as string / empty string / null / own `undefined`) are `unknown` rather than dropping a field for a partial `stable`. Anthropic `system`+`messages` and Responses `instructions`+`input` (array or string) stay legal. `unknown` / `skipped` are not compared as a shape change; the next valid context is `baseline`. Vendor or model names are not used to guess the protocol.
-
-This is **not** a cache-invalidation verdict, a hit-rate, or a token-savings number. It is **not** the final HTTP body (later extensions can still change the payload) and **not** the provider's token prefix or cache state. Character counts are not tokens. Stable comparable fields do **not** mean the full conversation was frozen. Offline CPU improvements are not cache hits or bill savings.
-
-Known shapes are detected from payload structure used by this machine's Pi SDK (OpenAI chat `messages` system/developer, OpenAI Responses `instructions` / `input` system/developer, Anthropic `system` + `tools`). History, reasoning, and tool results are not collected. If **exactly one** well-formed unique Pi tagged block can be recognized inside already-extracted system text, an extra length summary is shown. Supported tag-like forms are only: exact `<project_instructions>` / `</project_instructions>`, or `<project_instructions` then ASCII whitespace (space/tab/LF/CR) plus attributes then `>`; and exact `<available_skills>` / `</available_skills>` (no attributes). The scan requires a single open-then-close pair in that order: a leading, between-block, or trailing isolated close, a second open, nesting, truncation, or an unsupported name suffix (`.` / `:` / non-ASCII / other) stays unidentified and is not claimed as a complete target block. This is not general XML. The extras scanner is a linear forward scan, not a backtracking regex, and does not rewrite the prompt.
-
-Turn off with `PI_CACHE_STATS_PREFIX_DIAGNOSTICS=0`. `/cache-stats disable` and `reset` / `session_start` also stop updates and clear comparison state. Unknown or unsafe payloads are passed through unchanged. Observation never inserts cache keys, TTL, or retention, and never mutates the request object. Unclassified-400 and stats lines that embed provider/model fragments are control-character-sanitized and length-bounded for display only; cleaned text is not used as an identity key.
-
-Pi-native provider behavior stays first. Unknown endpoints keep host/user configuration. This tree does not hard-code a vendor capability table, and offline tests are not evidence of server-side caching or bill savings.
-
-### 5. Live TUI footer (default on)
-
-When running in TUI mode, the footer renders stats calculated in real time at render-time (mirroring Pi's official footer behavior) rather than displaying static event snapshots:
-- **Render-time live calculation:** Cache hit rate is computed dynamically during `render()` across all `sessionManager.getEntries()`, while context window usage is fetched via `getContextUsage()`.
-- **Dual hit-rate display:** Cache hit rate shows both cumulative and latest rates: `◆ <cumulative>% ◇ <latest>%` (e.g. `◆ 87% ◇ 95%`). The `◆` cumulative rate uses the default text color, while the `◇` latest round rate uses the warning color. When the scanned window never showed a cache interaction (cacheRead=0 and cacheWrite=0 for every entry, e.g. a provider without prompt caching), both items show `n/a` — never a fabricated `0%`. Once cache was seen in the window, a later round that itself used no cache shows `◇ 0%` (that round was measured, it just had no cache interaction), while a round with no `usage` field at all (interrupt / error / injected message) shows `n/a` instead of a stale previous value. The `◆` aggregate keeps its own stricter rule and additionally requires a computable denominator.
-- **Context occupancy colors:** The `▲` context segment mirrors the official footer thresholds — `>90%` uses the error color, `>70%` uses the warning color, otherwise the default text color. Other footer segments are unaffected.
-- **Last-turn generation speed (`▸ t/s`):** Between `▲` context and `■` model the footer shows an estimated speed for the most recent provider generation, `▸ <n> t/s` (e.g. `▸ 45 t/s`). TPS is measured over the streaming decode window (`message_update` first delta to `done` / `message_end`, excluding TTFT prefill and tool-execution latency, splitting out `reasoning` tokens when both thinking/text deltas and `usage.reasoning` are present, and guarded by four sanity checks) and falls back to the end-to-end `before_provider_request -> turn_end` window when no streaming delta events occur. It shows a dim `n/a` when timing stamps or assistant `usage` are missing, `output` is not a finite positive number, any sanity guard fails, or no turn has completed yet; `reset` / `session_start` clear all stamps so no value leaks across sessions.
-- **Refresh triggers:** High-frequency events (`turn_end`, `tool_execution_start`, `tool_execution_end`) trigger throttled 16ms footer repaints, while low-frequency events (`agent_end`, `model_select`, `thinking_level_select`, `/cache-stats reset`) trigger immediate force redraws.
-- **Dirty-check caching:** The live hit-rate scan is cached and only recomputed when the entry count changes; `/cache-stats reset` and session changes invalidate the cache (a reset watermark makes the footer count only entries appended after the reset, so it shows `n/a` until new usage arrives; if the entry list is ever shorter than the watermark a safe `n/a` fallback is used). Context usage is always fetched fresh.
-- **Single-entry accumulation:** Token usage is accumulated at `turn_end` into a run-level `liveRun` buffer (settled directly at `agent_end` without re-scanning messages), preventing double-counting in command statistics.
+| | |
+|---|---|
+| **Live footer monitor** | Cumulative + last-round hit rate, color-coded context-usage warnings, and a `▸ t/s` generation-speed estimate — all at the bottom of your terminal. |
+| **Prefix-buster detective** | Fingerprints the `system` / `developer` / `instructions` / `tools` sections and their order on every request, for OpenAI Chat/Responses and Anthropic shapes — so you can inspect hit rates and compare request-prefix snapshots to help spot which section changed. |
+| **Honest net-input accounting** | `n/a` is shown only when no cache interaction was observed or the value is not computable; once cache interaction is observed, a measurable missed round shows as `0%` — it never flatters you with fabricated numbers. |
+| **Zero-intrusion + payload guards** | Purely read-only observation: never rewrites the prompt or the payload, and safely skips `Proxy` objects and oversize/malformed bodies. |
 
 ## Install
 
-> **Note:** This repository's TypeScript extension has been superseded by `pi-extensions/go/cache-stats` and is no longer published to npm.
-
-Clone the repository and run the install script:
+Clone the repository and run the install script — it copies `extensions/cache-stats.ts` into your Pi extension directory:
 
 ```bash
 git clone https://github.com/dorokuma/pi-cache-stats.git
@@ -80,43 +52,76 @@ cd pi-cache-stats
 bash integrations/pi/install.sh
 ```
 
-`install.sh` is idempotent: when the deployed copy already matches the repo source (md5), it reports `unchanged` and does not rewrite the target (mtime untouched). It fails loudly instead of silently: a missing `md5sum`, an unset `HOME` (only when `PI_EXT_DEST` is not given), or a non-absolute / directory destination all print `install.sh FAILED: ...` to stderr and exit non-zero. Override the destination with `PI_EXT_DEST=/abs/path/to/cache-stats.ts`. Pi loads extensions at session start — run `/reload` or start a new session afterwards.
+`install.sh` is idempotent: when the deployed copy already matches the repo source it reports `unchanged` and leaves the file (and its mtime) alone. It fails loudly instead of silently — a missing `md5sum`, an unset `HOME` (only when no non-empty `PI_EXT_DEST` is given), or a non-absolute / directory destination all print `install.sh FAILED: ...` to stderr and exit non-zero. Override the destination with `PI_EXT_DEST=/abs/path/to/cache-stats.ts`. Pi loads extensions at session start — run `/reload` or start a new session afterwards.
+
+## Commands
+
+```
+/cache-stats          # Cache statistics (current run + all-session scopes, incl. a prefix-status line)
+/cache-stats prefix   # Latest prefix-change snapshot (categories / status / lengths only)
+/cache-stats disable  # Disable this instance (no stats, no footer, no prefix updates)
+/cache-stats enable   # Re-enable (footer only if TUI and FOOTER is on)
+/cache-stats reset    # Reset stats, unclassified 400s, prefix state, and the footer live view
+```
 
 ### Environment variables
 
 | Variable | Default | Description |
 | ---------- | --------- | ------------- |
 | `PI_CACHE_STATS_VERBOSE` | `0` | Persist custom turn entries even on zero-cache turns |
-| `PI_CACHE_STATS_FOOTER` | enabled | Custom footer on by default in TUI (live updates during long runs); `0` / `false` disables it |
-| `PI_CACHE_STATS_PREFIX_DIAGNOSTICS` | enabled | Read-only prefix-change snapshot at this extension hook; `0` / `false` / `off` / `no` disables it |
+| `PI_CACHE_STATS_FOOTER` | enabled | Live footer on by default in TUI; `0` / `false` disables it |
+| `PI_CACHE_STATS_PREFIX_DIAGNOSTICS` | enabled | Read-only prefix-change snapshots; `0` / `false` / `off` / `no` disables it |
 
-> **Note:** The `compactionCacheLoss` field was removed. The Pi extension API has no reliable compaction event to accumulate it.
+## More Details
 
-## Commands
+<details>
+<summary><strong>How Prefix Diagnostics &amp; Net-Input Formula Work</strong></summary>
 
-```
-/cache-stats          # Show cache statistics (current run + all-session scopes, incl. a short prefix-status line)
-/cache-stats prefix   # Show the latest prefix-change snapshot (categories/status/lengths only)
-/cache-stats disable  # Disable this instance (no stats writes, no footer, no prefix updates)
-/cache-stats enable   # Re-enable (footer only if TUI and FOOTER is on)
-/cache-stats reset    # Reset current-run statistics, unclassified 400 list, and prefix comparison state; reset the footer live view to post-reset entries only; refresh footer
-```
+**Net-input formula.** Pi's `usage.input` is net input tokens across all APIs, so the hit rate is `cacheRead / (input + cacheRead + cacheWrite)`, aggregated multi-turn as `sum(cacheRead) / sum(denominator)`. `/cache-stats` prints two scopes — `current run` (since `session_start`, used by per-turn reports) and `all session` (always scanned from the start of the session). The footer's `◆` uses a different window: it scans from the `reset` watermark, so post-reset footer numbers cover only entries since the reset and can legitimately differ from the command's `all session` scope. Rounds with no `usage` or a zero denominator show `n/a`, never a fabricated `0%`.
 
-## Tests
+**Prefix snapshots.** At this extension's `before_provider_request` hook, a snapshot of the current payload is compared with the previous snapshot for the same instance + session + provider + API + model + endpoint (endpoints are isolated by a salted in-memory fingerprint of the full `baseUrl`; the fingerprint is never printed and is not evidence of real routing). Only fixed categories (`system` / `developer` / `instructions` / `tools`), a status (`baseline` / `stable` / `changed` / `unknown` / `skipped` / `disabled`), and lengths or counts are reported. Tool-array order is compared as sent; empty sections are distinct from missing or oversize ones.
+
+**Scope discipline.** Required identity fields (ctx, model provider/api/id, session id, baseUrl) must be non-empty strings within length caps, otherwise the observation is `skipped`, no scope summary is stored, and the comparison chain (max 8) is cleared. Mixed exclusive fields (`messages` together with `input`/`instructions`) are `unknown` rather than a partial `stable`. Different recognized shapes (`openai-chat` / `openai-responses` / `anthropic`) inside a comparable scope are `changed`.
+
+**What it is not.** This is not a cache-invalidation verdict, not a hit-rate or token-savings number, and not the final HTTP body (later extensions can still change the payload). Character counts are not tokens. If exactly one well-formed `<project_instructions>` or `<available_skills>` block is recognized inside extracted system text, an extra length summary is shown — via a linear forward scan, not a backtracking regex.
+
+Turn diagnostics off with `PI_CACHE_STATS_PREFIX_DIAGNOSTICS=0`.
+
+</details>
+
+<details>
+<summary><strong>Defensive Boundaries (Read-Only &amp; Malformed Payload Guards)</strong></summary>
+
+**Read-only by construction.** There is no module-global golden prompt and no `systemPrompt` rollback: every turn's incoming `systemPrompt` is kept unchanged, and new tools, resource discovery, and edits from other extensions all remain visible to the model. The extension never inserts or overwrites `prompt_cache_key`, never rewrites tools/messages/system TTL, and never touches `PI_CACHE_RETENTION`.
+
+**Untrusted input handling.** Payload fields are read only as own data properties — accessors are not evaluated, `Proxy` objects are skipped via `util.types.isProxy` without running traps, and `Symbol.iterator` / `toJSON` are never invoked. History `user` / `assistant` / `tool` bodies are not read when diagnosing `system` / `developer`. Strings entering walking, fingerprinting, or scope formation (including field names) are charged against explicit length and total-character budgets before expensive work. Host `ctx` / `model` calls that throw skip the observation without leaking the exception text. These are JSON-like observation limits, not a sandbox against arbitrary JavaScript.
+
+**Graceful degradation.** A 400 with only status/headers is recorded as unknown without changing cache strategy (the extension API does not expose the response body). Unknown or unsafe payloads are passed through unchanged; oversize or missing sections are never labeled `stable`. Display fragments that embed provider/model text are control-character-sanitized and length-bounded for display only.
+
+**Pi-native behavior first.** Unknown endpoints keep host/user configuration; this tree hard-codes no vendor capability table, and offline tests are not evidence of server-side caching or bill savings. The `compactionCacheLoss` field was removed — the Pi extension API has no reliable compaction event to accumulate it.
+
+</details>
+
+<details>
+<summary><strong>Development &amp; Offline Regression Tests</strong></summary>
+
+Development conventions live in [AGENTS.md](./AGENTS.md) (collaboration rules, real build/test commands) and [.agents/notes/README.md](./.agents/notes/README.md) (decision notes). Additional background: [docs/testing-methodology.md](./docs/testing-methodology.md) and [docs/audit-remediation.md](./docs/audit-remediation.md).
+
+Run the full offline gate:
 
 ```bash
 make check
 ```
 
-`make check` is offline: it runs `node --check` on the extension, then all 19 test suites serially — loading the extension, driving Pi events, running an isolated AgentSession tool-set path, and self-checking comparison helpers. It does not read `~/.pi/agent`, user credentials, or call a model API.
+`make check` runs `node --check` on the extension, then all 19 test suites serially — loading the extension, driving Pi events, running an isolated AgentSession tool-set path, and self-checking comparison helpers. It does not read `~/.pi/agent`, user credentials, or call a model API.
 
-A clean clone carries no `node_modules` (no package.json / pnpm-lock.yaml). Point `make check` at a host SDK — the package directory or its `dist/` directory:
+A clean clone carries no `node_modules`, so point `make check` at a host SDK (the package directory or its `dist/`):
 
 ```bash
 PI_CACHE_STATS_TEST_SDK=/path/to/@earendil-works/pi-coding-agent make check
 ```
 
-`test/sdk-loader.mjs` maps bare imports onto that SDK and auto-resolves its sibling `@earendil-works/pi-tui` (override with `PI_CACHE_STATS_TEST_TUI`). A checkout that already has `node_modules` can run `make check` without the variable. Verified SDK compatibility: 0.84.2 / 0.85.1.
+`test/sdk-loader.mjs` maps bare imports onto that SDK and auto-resolves its sibling `@earendil-works/pi-tui` (override with `PI_CACHE_STATS_TEST_TUI`). Verified SDK compatibility: 0.84.2 / 0.85.1.
 
 A real network A/B is **opt-in only** (never part of `make check`):
 
@@ -128,7 +133,7 @@ PI_CACHE_STATS_BENCH_AGENT_DIR=/explicit/isolated/agent-dir \
 node test/comparison.mjs
 ```
 
-See [docs/testing-methodology.md](./docs/testing-methodology.md) and [docs/audit-remediation.md](./docs/audit-remediation.md).
+</details>
 
 ## References
 
@@ -136,3 +141,6 @@ See [docs/testing-methodology.md](./docs/testing-methodology.md) and [docs/audit
 - Anthropic Prompt caching: cache blocks, TTL, cost, and order constraints
 - DeepSeek Context caching: automatic prefix caching (best-effort)
 
+## License
+
+[MIT](./LICENSE) — © 2025

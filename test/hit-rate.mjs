@@ -120,6 +120,7 @@ import { truncateFooter, formatHerdsmanStatus, formatWindowSize } from "../exten
   assert.equal(formatWindowSize(500000), "500K");
   assert.equal(formatWindowSize(128000), "128K");
   assert.equal(formatWindowSize(1500000), "1.5M");
+  assert.equal(formatWindowSize(1900000), "1.9M");
   assert.equal(formatWindowSize(1000), "1K");
   assert.equal(formatWindowSize(163072), "163K");
   assert.equal(formatWindowSize(10485760), "10M");
@@ -278,7 +279,21 @@ import { truncateFooter, formatHerdsmanStatus, formatWindowSize } from "../exten
   assert.equal(nullNorm.output, 0);
   assert.equal(nullNorm.cacheRead, 0);
   assert.equal(nullNorm.cacheWrite, 0);
+  assert.equal(nullNorm.reasoning, 0);
   assert.equal(nullNorm.totalTokens, 0);
+
+  // 8f. Reasoning extraction across provider schemas + clamping negative / non-finite values to 0
+  assert.equal(normalizeUsage({ reasoning_tokens: 42 }).reasoning, 42);
+  assert.equal(normalizeUsage({ reasoningTokens: 73 }).reasoning, 73);
+  assert.equal(normalizeUsage({ output_tokens_details: { reasoning_tokens: 99 } }).reasoning, 99);
+  assert.equal(normalizeUsage({ completion_tokens_details: { reasoning_tokens: 64 } }).reasoning, 64);
+
+  for (const bad of [-1, -100, NaN, Infinity, -Infinity, "abc", null, undefined]) {
+    assert.equal(normalizeUsage({ reasoning: bad }).reasoning, 0);
+    assert.equal(normalizeUsage({ reasoning_tokens: bad }).reasoning, 0);
+    assert.equal(normalizeUsage({ reasoningTokens: bad }).reasoning, 0);
+    assert.equal(normalizeUsage({ output_tokens_details: { reasoning_tokens: bad } }).reasoning, 0);
+  }
 }
 
 // 9. computeLiveHitRates tests

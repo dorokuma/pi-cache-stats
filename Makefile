@@ -4,7 +4,11 @@ NODE_TEST := node --import ./test/sdk-loader.mjs
 
 check:
 	@if [ -z "$(PI_CACHE_STATS_TEST_SDK)" ] && [ ! -d node_modules/@earendil-works/pi-coding-agent ]; then echo "ERROR: set PI_CACHE_STATS_TEST_SDK=/path/to/@earendil-works/pi-coding-agent (no local node_modules in clean clone)" >&2; exit 1; fi
+	test ! -f package.json
+	test -z "$$(find extensions -maxdepth 1 -type f ! -name 'cache-stats.ts')"
+	test -f extensions/cache-stats.ts && ! grep -Eq 'compactionCacheLoss|PI_CACHE_GUARD_|skillCompact|stripRetention' extensions/cache-stats.ts
 	node --check extensions/cache-stats.ts
+	$(NODE_TEST) test/install-script.mjs
 	$(NODE_TEST) test/cache-stats.mjs
 	$(NODE_TEST) test/hit-rate.mjs
 	$(NODE_TEST) test/agent-session.mjs

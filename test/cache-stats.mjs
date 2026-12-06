@@ -2246,4 +2246,113 @@ async function fresh(ctx = mockContext(), factory = guardianFactory, name = "cac
   }
 }
 
+// ── Regression: disable followed by enable does not retain stale footerHitCache or footerContext ──
+{
+  let footerComponent = null;
+  let contextUsageFn = () => ({ tokens: 80000, contextWindow: 128000, percent: 62.5 });
+  const sessionEntries = [
+    {
+      type: "message",
+      message: {
+        role: "assistant",
+        usage: { input: 200, cacheRead: 800, cacheWrite: 0 }, // 80%
+      },
+    },
+  ];
+  const plainTheme = { fg: (_style, text) => text };
+  const ctx = mockContext({
+    mode: "tui",
+    sessionManager: {
+      getSessionId: () => "disable-enable-cache-reset",
+      appendCustomEntry() {},
+      getEntries: () => sessionEntries,
+    },
+    getContextUsage: () => contextUsageFn(),
+    ui: {
+      notify() {},
+      setFooter(factory) {
+        footerComponent = typeof factory === "function"
+          ? factory({ requestRender: () => {} }, plainTheme, { getExtensionStatuses: () => new Map() })
+          : null;
+      },
+    },
+  });
+
+  const { ext } = await fresh(ctx);
+  assert.ok(footerComponent, "footer must be installed in tui mode");
+  const beforeDisable = footerComponent.render(120)[0];
+  assert.match(beforeDisable, /◆ 80% ◇ 80%/);
+  assert.match(beforeDisable, /▲ 63%\/128K/);
+
+  await ext.commands.get("cache-stats").handler("disable", ctx);
+  assert.equal(footerComponent, null, "disable must uninstall footer");
+
+  // Replace the single entry in-place (keeping entries.length === 1 so the
+  // hitCacheKey would collide if footerHitCache survived disable) and make
+  // getContextUsage throw so readFooterCtx/render fall back to state.footerContext.
+  sessionEntries[0] = {
+    type: "message",
+    message: {
+      role: "assistant",
+      usage: { input: 800, cacheRead: 200, cacheWrite: 0 }, // 20%
+    },
+  };
+  contextUsageFn = () => { throw new Error("context unavailable"); };
+
+  await ext.commands.get("cache-stats").handler("enable", ctx);
+  assert.ok(footerComponent, "enable must reinstall footer");
+  const afterEnable = footerComponent.render(120)[0];
+  assert.match(afterEnable, /◆ 20% ◇ 20%/, "enable must not serve stale footerHitCache from before disable");
+  assert.doesNotMatch(afterEnable, /80%/);
+  assert.match(afterEnable, /▲ n\/a/, "enable must not serve stale footerContext from before disable");
+  assert.doesNotMatch(afterEnable, /63%\/128K/);
+  ok("Lifecycle: disable->enable clears stale footerHitCache and footerContext");
+}
+
+// ── Regression: PI_CACHE_STATS_VERBOSE controls cache-stats-turn persistence on no-cache turns ──
+{
+  const prevVerbose = process.env.PI_CACHE_STATS_VERBOSE;
+  try {
+    delete process.env.PI_CACHE_STATS_VERBOSE;
+    {
+      const { ext, ctx } = await fresh();
+      const noCacheMsg = { role: "assistant", usage: { input: 500, cacheRead: 0, cacheWrite: 0 } };
+      await fire(ext, "turn_end", ctx, { turnIndex: 0, message: noCacheMsg, toolResults: [] });
+      await fire(ext, "agent_end", ctx, { messages: [noCacheMsg] });
+      assert.equal(ctx.entries.length, 0, "default (unset) must not persist cache-stats-turn on zero-cache turn");
+    }
+
+    process.env.PI_CACHE_STATS_VERBOSE = "0";
+    {
+      const { ext, ctx } = await fresh();
+      const noCacheMsg = { role: "assistant", usage: { input: 500, cacheRead: 0, cacheWrite: 0 } };
+      await fire(ext, "turn_end", ctx, { turnIndex: 0, message: noCacheMsg, toolResults: [] });
+      await fire(ext, "agent_end", ctx, { messages: [noCacheMsg] });
+      assert.equal(ctx.entries.length, 0, "PI_CACHE_STATS_VERBOSE=0 must not persist cache-stats-turn on zero-cache turn");
+    }
+
+    process.env.PI_CACHE_STATS_VERBOSE = "1";
+    {
+      const { ext, ctx } = await fresh();
+      const noCacheMsg = { role: "assistant", usage: { input: 500, cacheRead: 0, cacheWrite: 0 } };
+      await fire(ext, "turn_end", ctx, { turnIndex: 0, message: noCacheMsg, toolResults: [] });
+      await fire(ext, "agent_end", ctx, { messages: [noCacheMsg] });
+      assert.equal(ctx.entries.length, 1, "PI_CACHE_STATS_VERBOSE=1 must persist cache-stats-turn on zero-cache turn");
+      assert.equal(ctx.entries[0][0], "cache-stats-turn");
+      assert.deepEqual(ctx.entries[0][1], {
+        turn: 1,
+        input: 500,
+        cacheRead: 0,
+        cacheWrite: 0,
+        denom: 500,
+        hitPct: 0,
+      });
+    }
+    ok("PI_CACHE_STATS_VERBOSE=1 vs default 0 controls cache-stats-turn entry on no-cache turns");
+  } finally {
+    if (prevVerbose === undefined) delete process.env.PI_CACHE_STATS_VERBOSE;
+    else process.env.PI_CACHE_STATS_VERBOSE = prevVerbose;
+  }
+}
+
 console.log(`All cache-stats regressions passed (${passed} cases, sdk=${sdkVersion})`);
